@@ -1,0 +1,23 @@
+{
+  "name": "smart-academic-advisor-backend",
+  "version": "1.0.0",
+  "description": "Smart Academic Advisor & Course Scheduler — REST API, SQLite persistence, policy engine for registration-guide.md (2026)",
+  "main": "src/server.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "migrate": "node scripts/migrate.js",
+    "seed": "node scripts/seed.js",
+    "db:reset": "node scripts/seed.js --reset",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.2",
+    "express": "^5.1.0",
+    "jsonwebtoken": "^9.0.2"
+  }
+}
