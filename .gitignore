@@ -5,3 +5,10 @@ server/data/
 .vscode/
 *.user
 .env
+
+# Node / SQLite
+node_modules/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
