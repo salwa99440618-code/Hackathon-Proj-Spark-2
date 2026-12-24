@@ -1,0 +1,26 @@
+// Every policy check points at one of these entries. `ar` is quoted verbatim from
+// data/registration-guide.md; `en` is a translation for the English interface.
+export const ARTICLES = {
+  credit_min: { article: 3, page: 2, ar: 'لا يجوز أن يقل العبء الدراسي للطالب في الفصل الرئيسي عن 12 ساعة معتمدة.', en: 'A student’s load in a main term may not fall below 12 credit hours.' },
+  credit_max: { article: 4, page: 2, ar: 'الحد الأعلى للعبء الدراسي للطالب غير الموضوع تحت الإنذار الأكاديمي هو 18 ساعة معتمدة في الفصل الرئيسي.', en: 'The maximum load for a student not on academic probation is 18 credit hours in a main term.' },
+  overload: { article: 4, page: 2, ar: 'لا يجوز أن يزيد العبء الدراسي عن 18 ساعة معتمدة إلا بموافقة المرشد الأكاديمي وبشرط ألا يقل المعدل التراكمي عن 3.0.', en: 'A load above 18 credit hours requires academic advisor approval and a cumulative GPA of at least 3.0.' },
+  overload_max: { article: 4, page: 2, ar: 'لا يجوز في أي حال أن يزيد العبء الدراسي عن 21 ساعة معتمدة في الفصل الرئيسي.', en: 'In no case may the load exceed 21 credit hours in a main term.' },
+  summer: { article: 4, page: 2, ar: 'الحد الأعلى للعبء الدراسي في الفصل الصيفي هو 9 ساعات معتمدة.', en: 'The maximum load in the summer term is 9 credit hours.' },
+  probation: { article: 5, page: 2, ar: 'يحق للطالب الذي يقل معدله التراكمي عن 2.0 تسجيل 12 ساعة معتمدة كحد أقصى.', en: 'A student whose cumulative GPA is below 2.0 may register for at most 12 credit hours.' },
+  prereq: { article: 6, page: 3, ar: 'لا يجوز للطالب تسجيل مادة قبل أن ينجح في متطلبها السابق.', en: 'A student may not register for a course before passing its prerequisite.' },
+  coreq: { article: 7, page: 3, ar: 'يجب تسجيل المتطلب المتزامن في الفصل نفسه مع المادة إذا لم يكن الطالب قد نجح فيه سابقاً.', en: 'A corequisite must be registered in the same term as the course unless it was already passed.' },
+  offered: { article: 8, page: 3, ar: 'لا يجوز تسجيل مادة غير مطروحة في الجدول الدراسي للفصل الحالي.', en: 'A course not offered in the current term’s timetable may not be registered.' },
+  conflict: { article: 9, page: 4, ar: 'يُعدّ التعارض قائماً إذا تداخل وقت محاضرتين في اليوم نفسه ولو بدقيقة واحدة.', en: 'A conflict exists if two lectures overlap on the same day, even by one minute.' },
+  capacity: { article: 10, page: 4, ar: 'لا يجوز التسجيل في شعبة اكتملت سعتها المقررة.', en: 'Registration in a section that has reached its capacity is not allowed.' },
+  one_section: { article: 10, page: 4, ar: 'لا يجوز للطالب التسجيل في أكثر من شعبة واحدة للمادة نفسها في الفصل الواحد.', en: 'A student may not register in more than one section of the same course in a term.' },
+  difficulty: { article: 11, page: 4, ar: 'لا يجوز أن يتضمن جدول الطالب في الفصل الواحد أكثر من مادتين درجة صعوبة كل منهما 4 أو أكثر.', en: 'A term schedule may not include more than two courses with difficulty 4 or higher.' },
+  difficulty_probation: { article: 11, page: 4, ar: 'لا يجوز أن يتضمن جدول الطالب الموضوع تحت الإنذار الأكاديمي أكثر من مادة واحدة درجة صعوبتها 4 أو أكثر.', en: 'The schedule of a student on probation may not include more than one course with difficulty 4 or higher.' },
+  retake: { article: 12, page: 5, ar: 'لا يجوز للطالب إعادة تسجيل مادة نجح فيها بتقدير C أو أعلى.', en: 'A student may not re-register for a course passed with a grade of C or higher.' },
+  retake_gpa: { article: 12, page: 5, ar: 'عند إعادة المادة تُحتسب العلامة الأخيرة في المعدل التراكمي ولا تُحتسب العلامة السابقة.', en: 'When a course is repeated, the latest grade counts in the GPA and the earlier one does not.' },
+  incomplete: { article: 14, page: 5, ar: 'يجب على الطالب إكمال متطلبات المادة غير المكتملة خلال الفصل الرئيسي التالي، وإلا تحولت الإشارة I إلى تقدير F.', en: 'An incomplete course must be completed during the next main term, otherwise I becomes F.' },
+  gpa: { article: 15, page: 6, ar: 'يُحسب المعدل التراكمي بقسمة مجموع حاصل ضرب نقاط كل مادة في ساعاتها المعتمدة على مجموع الساعات المعتمدة المحتسبة.', en: 'GPA is the sum of each course’s points times its credit hours, divided by total counted credit hours.' },
+  review: { article: 18, page: 8, ar: 'مراجعة الجدول من قبل المرشد الأكاديمي اختيارية، ويحق للطالب تثبيت جدوله دون طلب مراجعة ما دام الجدول ضمن الحدود المسموحة.', en: 'Advisor review is optional; a student may confirm a schedule without it while it is within the allowed limits.' },
+  not_final: { article: 19, page: 8, ar: 'لا تُعدّ اقتراحات المساعد الذكي تسجيلاً نهائياً، ولا يُعتمد الجدول إلا بعد أن يثبّته الطالب بنفسه.', en: 'The assistant’s suggestions are not a final registration; a schedule stands only once the student confirms it.' },
+  fallback: { article: 19, page: 8, ar: 'إذا لم يجد المساعد الذكي نصاً في هذا الدليل يجيب عن السؤال فعليه أن يوضح ذلك وأن يحيل الطالب إلى دائرة القبول والتسجيل.', en: 'If the assistant finds no text in this guide that answers the question, it must say so and refer the student to Admissions & Registration.' },
+  privacy: { article: 20, page: 8, ar: 'يحق للطالب طلب حذف الخطة الدراسية التي رفعها إلى النظام في أي وقت.', en: 'A student may request deletion of an uploaded study plan at any time.' },
+};
