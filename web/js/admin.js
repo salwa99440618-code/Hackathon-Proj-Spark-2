@@ -1,12 +1,11 @@
 import { html, useState, useEffect, useMemo } from '../vendor/preact-htm.js';
-import { DAYS } from '../core/engine.js';
+import { DAYS, MAJORS } from '../core/engine.js';
 import { t, pick, fmtDate, errText, has } from './i18n.js';
 import { api } from './client.js';
 import { Icon, Badge, Busy, Modal, Field, confirmBox, toast, toastErr, useAction } from './ui.js';
 import { navigate } from './main.js';
 
-const TABS = ['requests', 'curricula', 'courses', 'sections', 'import', 'students', 'audit'];
-const MAJORS = ['CS', 'SE', 'CY'];
+export const TABS = ['requests', 'curricula', 'courses', 'sections', 'students', 'audit'];
 
 export function AdminDashboard() {
   const [data, setData] = useState(null);
@@ -14,8 +13,9 @@ export function AdminDashboard() {
   useEffect(() => { load(); }, []);
   if (!data) return busy ? html`<${Busy} />` : html`<main class="wrap empty"><button type="button" class="btn primary" onClick=${load}>${t('retry')}</button></main>`;
   const q = new URLSearchParams(location.search).get('tab'), tab = TABS.includes(q) ? q : 'requests', pending = data.helpers.filter((h) => h.status === 'pending').length;
-  const View = { requests: Requests, curricula: Curricula, courses: Courses, sections: Sections, import: Import, students: Students, audit: Audit }[tab];
-  return html`<main class="wrap admin"><nav class="side" aria-label=${t('role_admin')}>${TABS.map((x) => html`<button type="button" aria-current=${x === tab ? 'page' : undefined} onClick=${() => navigate('/admin-dashboard?tab=' + x)}>${t('ad_' + x)}${x === 'requests' && pending > 0 && html`<span class="count">${pending}</span>`}</button>`)}</nav>
+  const View = { requests: Requests, curricula: Curricula, courses: Courses, sections: Sections, students: Students, audit: Audit }[tab];
+  // Sections are chosen from the navigation bar; the count of waiting helper requests shows here.
+  return html`<main class="wrap admin">${pending > 0 && tab !== 'requests' && html`<button type="button" class="pending-chip" onClick=${() => navigate('/admin-dashboard?tab=requests')}><span class="count">${pending}</span>${t('ad_requests')}</button>`}
     <div class="admin-main"><${View} data=${data} reload=${load} /></div></main>`;
 }
 
@@ -103,20 +103,6 @@ function Curricula({ data, reload }) {
       <${Field} label=${`${t('cur_courses')} (${v.courses.length})`} error=${errs.courses}><input list="all-codes" placeholder=${t('add_course_ph')} onInput=${(e) => { const c = e.target.value.trim(); if (data.courses[c]) { if (!v.courses.includes(c)) up({ courses: [...v.courses, c] }); e.target.value = ''; } }} /><//>
       <ul class="tags">${v.courses.map((c) => html`<li key=${c}>${pick(data.courses[c]) || c}<button type="button" class="btn-icon" aria-label=${`${t('del')} ${pick(data.courses[c])}`} onClick=${() => up({ courses: v.courses.filter((x) => x !== c) })}><${Icon} n="x" size=${14} /></button></li>`)}</ul>
       <label class="check"><input type="checkbox" checked=${v.status === 'complete'} onChange=${(e) => up({ status: e.target.checked ? 'complete' : 'provisional' })} />${t('cur_complete')}</label><label class="check"><input type="checkbox" checked=${v.active} onChange=${(e) => up({ active: e.target.checked })} />${t('make_active')}</label>${errs.active && html`<p class="err" role="alert">${errs.active}</p>`}`}<//>`}`;
-}
-
-/* ---------- CSV import ---------- */
-const COLS = { sections: 'term, code, section, days, start, end, room, instructor, difficulty, capacity, enrolled', catalog: 'code, name, credits, prerequisites, corequisites, year, difficulty, notes, name_en' };
-function Import({ reload }) {
-  const [kind, setKind] = useState('sections'), [csv, setCsv] = useState(null), [res, setRes] = useState(null), [err, setErr] = useState(''), [busy, setBusy] = useState(false);
-  const send = async (text, commit, k = kind) => {
-    setBusy(true); setErr('');
-    try { const r = await api('POST', 'admin/import', { kind: k, csv: text, commit }); if (commit) { toast(t('imp_done', r)); setRes(null); setCsv(null); await reload(); } else setRes(r); } catch (e) { setRes(null); setErr(errText(e)); } finally { setBusy(false); }
-  };
-  const choose = async (e) => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; if (f.size > 3e6) return setErr(t('e_csv_large')); const text = await f.text(); setCsv({ name: f.name, text }); send(text, false); };
-  return html`<h1>${t('ad_import')}</h1><section class="panel"><h2 id="ik">${t('imp_kind')}</h2><div class="choices two" role="radiogroup" aria-labelledby="ik">${['sections', 'catalog'].map((k) => html`<label class="choice"><input type="radio" name="kind" checked=${kind === k} onChange=${() => { setKind(k); setRes(null); setCsv(null); setErr(''); }} /><span>${t('imp_' + k)}</span></label>`)}</div>
-    <p class="muted">${t('imp_cols')}: <code dir="ltr">${COLS[kind]}</code></p><label class="btn"><input type="file" class="sr" accept=".csv" disabled=${busy} onChange=${choose} /><${Icon} n="upload" />${t('imp_file')}</label>${csv && html` <bdi>${csv.name}</bdi>`}${err && html`<p class="err box" role="alert">${err}</p>`}
-    ${res && html`<div class="preview"><p><b>${t('imp_preview', { ...res, n: res.problem_count })}</b></p>${res.problems.length > 0 && html`<p class="muted">${t('imp_skip')}</p><ul class="alerts">${res.problems.map((p) => html`<li class="mid"><${Icon} n="alert" /><span>${t('imp_line', p)}: <bdi>${p.code || '—'}</bdi> ${errText({ code: p.error, data: p })}</span></li>`)}</ul>`}<button type="button" class="btn primary" disabled=${busy || res.created + res.updated === 0} onClick=${() => send(csv.text, true)}>${t('imp_apply')}</button></div>`}</section>`;
 }
 
 /* ---------- Students and audit ---------- */

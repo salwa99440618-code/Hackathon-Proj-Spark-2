@@ -30,6 +30,19 @@ app.Use(async (ctx, next) =>
     await next();
 });
 
+// Student chat: answered by Claude when credentials are configured, otherwise by the built-in rule-based assistant.
+var assistant = new StudentAssistant(core, app.Logger);
+app.MapPost("/api/student/chat", async (HttpContext ctx) =>
+{
+    if (!ctx.Request.HasJsonContentType()) return Results.Json(new { error = "json_required" }, statusCode: 415);
+    JsonNode? body;
+    try { body = await JsonNode.ParseAsync(ctx.Request.Body); }
+    catch (JsonException) { return Results.Json(new { error = "invalid" }, statusCode: 400); }
+    var reply = await assistant.Reply(ctx.Request.Cookies["hact_session"], body?["text"]?.GetValue<string>() ?? "");
+    ctx.Response.Headers.CacheControl = "no-store";
+    return Results.Content(reply["body"]?.ToJsonString() ?? "null", "application/json", Encoding.UTF8, reply["status"]!.GetValue<int>());
+});
+
 app.Map("/api/{**path}", async (HttpContext ctx, string path) =>
 {
     JsonNode? body = null;
@@ -86,6 +99,9 @@ sealed class AppCore
         cmd.ExecuteNonQuery();
         handle = Start();
     }
+
+    public JsonNode Call(string method, string path, JsonNode? body, string? token) =>
+        Handle(new JsonObject { ["method"] = method, ["path"] = path, ["body"] = body, ["token"] = token }.ToJsonString());
 
     public JsonNode Handle(string request)
     {

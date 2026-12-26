@@ -3,7 +3,9 @@
 export const POINTS = { A: 4, 'A-': 3.7, 'B+': 3.3, B: 3, 'B-': 2.7, 'C+': 2.3, C: 2, 'C-': 1.7, 'D+': 1.3, D: 1, F: 0 };
 export const GRADES = [...Object.keys(POINTS), 'W', 'I', 'P'];
 export const DAYS = ['Sat', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
-export const MAJORS = ['CS', 'SE', 'CY'];
+export const MAJORS = ['CS', 'SE', 'CY', 'CIS', 'BIT', 'DSAI'];
+// Letter (Latin or Arabic), digit and symbol, all required. Shared by the server check and the signup form.
+export const strongPassword = (p) => /[A-Za-zء-ي]/.test(p) && /[0-9٠-٩]/.test(p) && /[^A-Za-z0-9ء-ي٠-٩\s]/.test(p);
 export const ROW_TERM = /^\d{4}-[12S]$/;
 export const OFFER_TERM = /^(\d{4}-[12S]|S)$/;
 export const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -50,6 +52,8 @@ export function normGrade(g) {
 }
 
 const termKey = (t) => (ROW_TERM.test(t) ? Number(t.slice(0, 4)) * 10 + (t[5] === 'S' ? 3 : Number(t[5])) : 0);
+// Arabic letter variants folded together, for matching course names typed by students.
+export const bareText = (s) => bare(s);
 const bare = (s) => String(s || '').replace(/[إأآا]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/[^\u0621-\u064Aa-zA-Z0-9]/g, '').toLowerCase();
 
 function distance(a, b) {
@@ -158,13 +162,20 @@ export function findConflicts(sections) {
   return out;
 }
 
-export function limits(gpa, term) {
+// A student who can finish the plan this term with 21 hours or fewer counts as graduating.
+export const GRADUATING_MAX = 21;
+export const isGraduating = (remaining) => remaining !== null && remaining !== undefined && remaining > 0 && remaining <= GRADUATING_MAX;
+
+// Main term: 12-18 hours. A graduating student may take up to 21 directly; GPA >= 3.0 may reach 21 with advisor approval.
+export function limits(gpa, term, remaining = null) {
   const probation = isProbation(gpa);
-  if (isSummer(term)) return { probation, min: 0, max: 9, absolute: 9, hard: probation ? 1 : 2, overload: false };
-  if (probation) return { probation, min: 12, max: 12, absolute: 12, hard: 1, overload: false };
-  const overload = gpa !== null && gpa !== undefined && gpa >= 3;
-  return { probation, min: 12, max: 18, absolute: overload ? 21 : 18, hard: 2, overload };
+  if (isSummer(term)) return { probation, min: 0, max: 9, absolute: 9, hard: probation ? 1 : 2, overload: false, graduating: false };
+  if (probation) return { probation, min: 12, max: 12, absolute: 12, hard: 1, overload: false, graduating: false };
+  const overload = gpa !== null && gpa !== undefined && gpa >= 3, graduating = isGraduating(remaining);
+  return { probation, min: 12, max: graduating ? GRADUATING_MAX : 18, absolute: overload || graduating ? 21 : 18, hard: 2, overload, graduating };
 }
+// The catalog lists only part of a plan's hours (no electives), so the hours stated on the transcript count when higher.
+export const remainingHours = (curriculum, summary, stated) => (curriculum?.total_hours ? curriculum.total_hours - Math.max(summary.completed_hours, stated?.hours ?? 0) : null);
 
 export const isFull = (s) => s.capacity != null && s.enrolled != null && s.enrolled >= s.capacity;
 const diffOf = (s, courses) => s.difficulty ?? courses[s.code]?.difficulty ?? null;
@@ -180,7 +191,8 @@ function prereqState(course, summary) {
 // ctx: { courses, summary, term, curriculum }
 export function evaluate(sections, ctx, missingSections = []) {
   const { courses, summary, term, curriculum } = ctx;
-  const lim = limits(summary.gpa, term);
+  const remaining = remainingHours(curriculum, summary, ctx.stated);
+  const lim = limits(summary.gpa, term, remaining);
   const credits = sections.reduce((s, x) => s + courses[x.code].credits, 0);
   const codes = sections.map((s) => s.code);
   const diffs = sections.map((s) => diffOf(s, courses));
@@ -194,10 +206,10 @@ export function evaluate(sections, ctx, missingSections = []) {
   if (isSummer(term)) add('summer', credits > 9 ? 'block' : 'ok', { credits, max: 9 });
   else if (lim.probation) add('probation', credits > 12 ? 'block' : 'ok', { credits, max: 12, gpa: summary.gpa });
   else if (credits > 21) add('overload_max', 'block', { credits, max: 21 });
+  else if (credits > 18 && lim.graduating) add('graduating_load', 'ok', { credits, max: GRADUATING_MAX, remaining });
   else if (credits > 18) { needsApproval = lim.overload; add('overload', lim.overload ? 'warn' : 'block', { credits, gpa: summary.gpa ?? '—' }); }
   else add('credit_max', 'ok', { credits, max: 18 });
   if (lim.min) {
-    const remaining = curriculum?.total_hours ? curriculum.total_hours - summary.completed_hours : null;
     const graduating = remaining !== null && remaining <= credits;
     add('credit_min', credits >= lim.min || graduating ? 'ok' : 'block', { credits, min: lim.min });
   }
@@ -247,23 +259,38 @@ function dependents(code, courses, pool) {
   return seen.size;
 }
 
+// Whether a section respects the student's wishes: days kept free and the hours they want to be on campus.
+export function fitsPrefs(s, prefs) {
+  if (!prefs) return true;
+  if (prefs.avoid_days?.length && s.days.some((d) => prefs.avoid_days.includes(d))) return false;
+  if (prefs.earliest && s.start && toMin(s.start) < toMin(prefs.earliest)) return false;
+  if (prefs.latest && s.end && toMin(s.end) > toMin(prefs.latest)) return false;
+  return true;
+}
+
 // Which curriculum courses the student could take this term, and why the rest are out.
+// ctx.prefs (optional): { exclude: [codes], avoid_days: ['Thu'], earliest: 'HH:MM', latest: 'HH:MM' }.
 export function eligibleUnits(ctx) {
-  const { courses, summary, sections, curriculum } = ctx;
-  const units = [], excluded = [], used = new Set();
+  const { courses, summary, sections, curriculum, prefs } = ctx;
+  const units = [], excluded = [], used = new Set(), dropped = new Set(prefs?.exclude || []);
   const byCode = {};
   for (const s of sections) (byCode[s.code] ||= []).push(s);
-  const open = (code) => (byCode[code] || []).filter((s) => s.start && !isFull(s));
+  const open = (code) => (byCode[code] || []).filter((s) => s.start && !isFull(s) && fitsPrefs(s, prefs));
   for (const code of curriculum.courses) {
     const c = courses[code];
     if (!c || used.has(code) || summary.strong.includes(code)) continue;
+    if (dropped.has(code)) { excluded.push({ code, reason: 'excluded' }); continue; }
     const isPassed = summary.passed.includes(code);
     if (!byCode[code]) { if (!isPassed) excluded.push({ code, reason: 'offered' }); continue; }
-    if (!open(code).length) { excluded.push({ code, reason: byCode[code].every(isFull) ? 'capacity' : 'no_time' }); continue; }
+    if (!open(code).length) {
+      const free = byCode[code].filter((s) => s.start && !isFull(s));
+      excluded.push({ code, reason: byCode[code].every(isFull) ? 'capacity' : free.length ? 'prefs' : 'no_time' });
+      continue;
+    }
     const p = prereqState(c, summary);
     if (!p.ok) { excluded.push({ code, reason: 'prereq', missing: p.missing, hours: p.hours }); continue; }
     const co = (c.coreqs || []).filter((x) => !summary.passed.includes(x));
-    const bad = co.find((x) => !courses[x] || !open(x).length);
+    const bad = co.find((x) => !courses[x] || dropped.has(x) || !open(x).length);
     if (bad) { excluded.push({ code, reason: 'coreq', missing: [bad] }); continue; }
     // The corequisite comes along, so its own prerequisites have to hold too.
     const blockedCo = co.map((x) => prereqState(courses[x], summary)).find((x) => !x.ok);
@@ -353,11 +380,14 @@ function search(units, cap, maxHard, target, w) {
   return beam.filter((s) => s.secs.length);
 }
 
-// Three suggestions with different goals. `target` lets a student with GPA ≥ 3.0 aim above 18.
-export function generateSchedules(ctx, target) {
-  const lim = limits(ctx.summary.gpa, ctx.term);
+// Three suggestions with different goals. `target` lets a graduating student, or one with GPA ≥ 3.0, aim above 18.
+// `include` lists courses the student asked for: they are placed first wherever they fit.
+export function generateSchedules(ctx, target, include = []) {
+  const lim = limits(ctx.summary.gpa, ctx.term, remainingHours(ctx.curriculum, ctx.summary, ctx.stated));
   const cap = Math.min(target || lim.max, lim.absolute);
-  const { units, excluded } = eligibleUnits(ctx);
+  const { units: all, excluded } = eligibleUnits(ctx);
+  const wanted = new Set(include);
+  const units = all.map((u) => (u.codes.some((c) => wanted.has(c)) ? { ...u, priority: u.priority + 100 } : u));
   const goals = {
     balanced: cap,
     light: isSummer(ctx.term) ? Math.min(6, cap) : Math.min(12, cap),
@@ -384,9 +414,21 @@ export function generateSchedules(ctx, target) {
     for (const u of pick.units) if (u.retake) reasons.push({ id: 'retake', params: { code: u.codes[0], grade: u.retake }, rule: 'retake_gpa' });
     for (const u of pick.units) if (u.codes.length > 1) reasons.push({ id: 'pair', params: { code: u.codes[0], with: u.codes.slice(1) }, rule: 'coreq' });
     if (lim.probation) reasons.push({ id: 'probation', params: { gpa: ctx.summary.gpa }, rule: 'probation' });
+    if (lim.graduating && pick.credits > 18) reasons.push({ id: 'graduating', params: { credits: pick.credits }, rule: 'graduating_load' });
     schedules.push({ key, section_ids: pick.secs.map((s) => s.id), reasons });
   }
-  return { schedules, excluded };
+  // Why each requested course is or is not in the suggestions.
+  const placed = new Set(schedules.flatMap((s) => s.section_ids.map((id) => ctx.sections.find((x) => x.id === id)?.code)));
+  const requested = include.map((code) => {
+    if (!ctx.curriculum.courses.includes(code)) return { code, status: 'not_in_plan' };
+    if (placed.has(code)) return { code, status: 'placed' };
+    // Article 12: no retake after C or higher.
+    if (ctx.summary.strong.includes(code)) return { code, status: 'passed', grade: ctx.summary.latest[code] || 'P' };
+    if (!ctx.sections.some((s) => s.code === code)) return { code, status: 'offered' };
+    const why = excluded.find((e) => e.code === code);
+    return { code, status: why ? why.reason : 'no_room', missing: why?.missing, hours: why?.hours };
+  });
+  return { schedules, excluded, requested };
 }
 
 /* ---------- Alerts and GPA simulation ---------- */

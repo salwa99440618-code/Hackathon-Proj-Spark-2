@@ -3,8 +3,8 @@ import { t, errText, getLang } from './i18n.js';
 import { api } from './client.js';
 import { Field, Password, Icon, toast, toastErr } from './ui.js';
 import { navigate } from './main.js';
+import { MAJORS, strongPassword } from '../core/engine.js';
 
-const MAJORS = ['CS', 'SE', 'CY'];
 const ROLES = ['student', 'admin', 'helper'];
 const isEmail = (s) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s);
 
@@ -17,7 +17,7 @@ function validate(v, fields) {
     else if (f === 'email') { if (!isEmail(x)) e[f] = t('e_email'); }
     else if (f === 'employee_id') { if (!/^[\w-]{3,20}$/.test(x)) e[f] = t('e_employee_id'); }
     else if (f === 'major') { if (!x) e[f] = t('e_major_required'); }
-    else if (f === 'new_password') { if ((v.password || '').length < 8) e.password = t('e_password_short'); }
+    else if (f === 'new_password') { const p = v.password || ''; if (p.length < 8) e.password = t('e_password_short'); else if (!strongPassword(p)) e.password = t('e_password_weak'); }
     else if (f === 'confirm') { if (v.confirm !== v.password || !v.confirm) e.confirm = t(v.confirm ? 'e_password_mismatch' : 'e_required'); }
     else if (!v[f]) e[f] = t('e_required');
   }

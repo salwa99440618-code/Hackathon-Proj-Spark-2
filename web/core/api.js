@@ -5,7 +5,7 @@
 import * as E from './engine.js';
 import { NAMES_EN } from './names-en.js';
 
-const COLLECTIONS = ['users', 'sessions', 'otps', 'courses', 'sections', 'curricula', 'plans', 'offers', 'reviews', 'audit', 'outbox', 'meta'];
+const COLLECTIONS = ['users', 'sessions', 'otps', 'courses', 'sections', 'curricula', 'plans', 'offers', 'reviews', 'chats', 'audit', 'outbox', 'meta'];
 const MAX_ROWS = 200;
 
 class ApiError extends Error {
@@ -62,21 +62,41 @@ export function createApp(host, { stored, catalogCsv, timetableCsv }) {
     room: r.room || '', instructor: r.instructor || '', difficulty: numOrNull(r.difficulty), capacity: numOrNull(r.capacity), enrolled: numOrNull(r.enrolled),
   });
 
+  const catalog = E.parseCSV(catalogCsv), timetable = E.parseCSV(timetableCsv);
+  const user = (o) => put('users', { language_pref: null, created_at: host.now(), status: 'active', demo: false, ...o });
+  // Built-in admin login. HACT_ADMIN_PASSWORD overrides the password on the run that creates it.
+  const ADMIN_EMAIL = 'admin@gmail.com', ADMIN_PASSWORD = 'AD2006';
+
+  // One plan per major. Only CS has a published plan; the others start from offered department courses.
+  function defaultCurricula() {
+    const codes = (re) => [...new Set(timetable.map((r) => r.code).filter((c) => re.test(c)))].sort();
+    const dept = (name) => [...new Set(timetable.filter((r) => (r.department || '').trim() === name).map((r) => r.code))].sort();
+    return [
+      ['CS', 'خطة علم الحاسوب 2026', 'Computer Science Plan 2026', 132, catalog.map((r) => r.code).filter((c) => !/099$/.test(c)), 'complete'],
+      ['SE', 'خطة هندسة البرمجيات (مؤقتة)', 'Software Engineering Plan (provisional)', null, codes(/^2010031/), 'provisional'],
+      ['CY', 'خطة الأمن السيبراني (مؤقتة)', 'Cybersecurity Plan (provisional)', null, codes(/^2010043/), 'provisional'],
+      ['CIS', 'خطة نظم المعلومات الحاسوبية (مؤقتة)', 'Computer Information Systems Plan (provisional)', null, dept('انظمة المعلومات الحاسوبية'), 'provisional'],
+      // No department of its own in the timetable: starts from the Information Technology department's courses.
+      ['BIT', 'خطة تكنولوجيا معلومات الأعمال (مؤقتة)', 'Business Information Technology Plan (provisional)', null, dept('تكنولوجيا المعلومات'), 'provisional'],
+      // No department of its own in the timetable: starts from the Computer Science department's courses.
+      ['DSAI', 'خطة علم البيانات والذكاء الاصطناعي (مؤقتة)', 'Data Science & AI Plan (provisional)', null, dept('علم الحاسوب وتطبيقاته'), 'provisional'],
+    ].map(([id, name, name_en, total_hours, courses, status]) => ({ id: id + '-2026', major: id, name, name_en, total_hours, courses, status, active: true }));
+  }
+
+  // Runs on every start, so databases created before a major or the admin login existed get them too.
+  function ensureDefaults() {
+    for (const c of defaultCurricula()) if (!all('curricula').some((x) => x.major === c.major)) put('curricula', c);
+    if (!all('users').some((u) => u.role === 'admin' && u.email === ADMIN_EMAIL)) {
+      user({ id: get('users', 'u_admin') ? newId('u') : 'u_admin', role: 'admin', username: 'admin', email: ADMIN_EMAIL, full_name: 'Registrar', password: host.hash(host.adminPassword || ADMIN_PASSWORD), anonymized_id: 'Admin #R001' });
+    }
+  }
+
   function seed() {
-    const catalog = E.parseCSV(catalogCsv), timetable = E.parseCSV(timetableCsv);
     for (const r of catalog) put('courses', courseFrom(r, 'catalog.csv'));
     for (const r of timetable) {
       if (!get('courses', r.code)) put('courses', courseFrom({ code: r.code, name: r.name, credits: r.credits }, 'timetable'));
       put('sections', sectionFrom(r));
     }
-    const codes = (re) => [...new Set(timetable.map((r) => r.code).filter((c) => re.test(c)))].sort();
-    const cur = (id, name, name_en, total_hours, courses, status) => put('curricula', { id: id + '-2026', major: id, name, name_en, total_hours, courses, status, active: true });
-    cur('CS', 'خطة علم الحاسوب 2026', 'Computer Science Plan 2026', 132, catalog.map((r) => r.code).filter((c) => !/099$/.test(c)), 'complete');
-    // No published plan exists for these two majors: only their offered department courses are known.
-    cur('SE', 'خطة هندسة البرمجيات (مؤقتة)', 'Software Engineering Plan (provisional)', null, codes(/^2010031/), 'provisional');
-    cur('CY', 'خطة الأمن السيبراني (مؤقتة)', 'Cybersecurity Plan (provisional)', null, codes(/^2010043/), 'provisional');
-    const user = (o) => put('users', { language_pref: null, created_at: host.now(), status: 'active', demo: false, ...o });
-    if (host.adminPassword) user({ id: 'u_admin', role: 'admin', username: 'admin', email: 'admin@northfield.example', full_name: 'Registrar', password: host.hash(host.adminPassword), anonymized_id: 'Admin #R001' });
     if (host.demo) {
       user({ id: 'demo_student', role: 'student', demo: true, username: 'demo.student', university_id: '2240457', full_name: 'Demo Student', major: 'CS', anonymized_id: 'Student #A402' });
       user({ id: 'demo_admin', role: 'admin', demo: true, username: 'demo.admin', full_name: 'Demo Admin', anonymized_id: 'Admin #D001' });
@@ -90,11 +110,13 @@ export function createApp(host, { stored, catalogCsv, timetableCsv }) {
   }
   for (const row of stored || []) db[row.c]?.set(row.id, JSON.parse(row.json));
   if (!get('meta', 'seeded')) seed();
+  ensureDefaults();
   const seedWrites = writes;
   writes = []; undo = [];
 
   /* ---------- identity ---------- */
-  const me = (u) => ({ role: u.role, status: u.status, anonymized_id: u.anonymized_id, language_pref: u.language_pref, major: u.major || null, demo: u.demo, ...(u.role === 'student' ? { username: u.full_name || u.username || u.email || u.university_id } : {}) });
+  // The signed-in user's own profile. Students also get their own name (for the welcome page) and their assistant's name.
+  const me = (u) => ({ role: u.role, status: u.status, anonymized_id: u.anonymized_id, language_pref: u.language_pref, major: u.major || null, demo: u.demo, ...(u.role === 'student' ? { username: u.full_name || u.username || u.email || u.university_id, display_name: u.full_name || null, assistant_name: u.assistant_name || null } : {}) });
   function openSession(u) {
     const token = host.token();
     for (const s of all('sessions')) if (s.expires < host.now()) del('sessions', s.id);
@@ -112,8 +134,10 @@ export function createApp(host, { stored, catalogCsv, timetableCsv }) {
     if (a.length >= 10) fail(429, 'too_many_attempts');
     a.push(now); attempts[key] = a;
   }
+  // New passwords: at least 8 characters with a letter, a digit and a symbol.
   const checkPassword = (b) => {
     if (typeof b.password !== 'string' || b.password.length < 8 || b.password.length > 128) fail(422, 'password_short', { field: 'password' });
+    if (!E.strongPassword(b.password)) fail(422, 'password_weak', { field: 'password' });
     if (b.password !== b.confirm) fail(422, 'password_mismatch', { field: 'confirm' });
   };
   const checkMajor = (m) => (E.MAJORS.includes(m) ? m : fail(422, 'major_required', { field: 'major' }));
@@ -152,16 +176,17 @@ export function createApp(host, { stored, catalogCsv, timetableCsv }) {
     return !!key && sameSet(r.schedules.find((s) => s.key === key).section_ids, ids);
   }
 
+  const remainingOf = (ctx) => E.remainingHours(ctx.curriculum, ctx.summary, ctx.stated);
   function studentState(u) {
     const offer = get('offers', u.id), term = offer?.term || '2026-2', ctx = context(u, term);
     const review = reviewOf(u.id);
     return {
       user: me(u),
       plan: ctx.plan ? { rows: ctx.rows, stated: ctx.plan.stated, source: ctx.plan.source, uploaded_at: ctx.plan.uploaded_at } : null,
-      file_errors: ctx.file_errors, summary: ctx.summary, standing: E.standing(ctx.summary.gpa), limits: E.limits(ctx.summary.gpa, term),
+      file_errors: ctx.file_errors, summary: ctx.summary, standing: E.standing(ctx.summary.gpa), limits: E.limits(ctx.summary.gpa, term, remainingOf(ctx)), remaining_hours: remainingOf(ctx),
       mismatch_alerts: ctx.plan ? E.mismatches(ctx) : [],
       alerts: ctx.plan ? E.smartAlerts(ctx) : [],
-      offer: offer ? { term, target: offer.target, excluded: offer.excluded, generated_at: offer.generated_at, decision: offer.decision || null, schedules: offer.schedules.map((s) => ({ ...present(s, ctx), advisor_approved: overloadApproved(u.id, s.section_ids) })) } : null,
+      offer: offer ? { term, target: offer.target, prefs: offer.prefs || null, excluded: offer.excluded, requested: offer.requested || [], generated_at: offer.generated_at, decision: offer.decision || null, schedules: offer.schedules.map((s) => ({ ...present(s, ctx), advisor_approved: overloadApproved(u.id, s.section_ids) })) } : null,
       review: publicReview(review),
     };
   }
@@ -239,6 +264,13 @@ export function createApp(host, { stored, catalogCsv, timetableCsv }) {
   route('PATCH', 'me', '*', ({ user, body }) => {
     const u = { ...user };
     if (body.language_pref !== undefined) u.language_pref = ['ar', 'en'].includes(body.language_pref) ? body.language_pref : fail(422, 'invalid');
+    if (body.assistant_name !== undefined) {
+      // Letters, digits and spaces only, so the name is safe to show anywhere.
+      // Explicit ranges rather than \p{L}: the server's JavaScript engine (Jint) may not support Unicode property escapes.
+      const name = str(body.assistant_name, 24).replace(/[^A-Za-z0-9ء-ي٠-٩ ]/g, '').replace(/\s+/g, ' ').trim();
+      if (name.length < 2) fail(422, 'assistant_name', { field: 'assistant_name' });
+      u.assistant_name = name;
+    }
     put('users', u);
     return { body: { user: me(u) } };
   });
@@ -332,13 +364,31 @@ export function createApp(host, { stored, catalogCsv, timetableCsv }) {
     return { body: studentState(user) };
   });
   route('DELETE', 'student/plan', 'student', ({ user }) => { del('plans', user.id); clearDerived(user.id); return { body: studentState(user) }; });
-  route('POST', 'student/schedules', 'student', ({ user, body }) => {
-    const term = E.OFFER_TERM.test(body.term) ? body.term : fail(422, 'term_invalid');
+  // Builds and stores three suggestions. Shared by the schedules page and both assistants.
+  // The student's wishes for the suggestions, kept with the offer so a conversation can refine them step by step.
+  function cleanPrefs(p = {}) {
+    const codes = (v) => [...new Set(splitCodes(v))].filter((c) => /^\d{6,12}$/.test(c)).slice(0, 12);
+    const time = (v) => (E.HHMM.test(String(v || '')) ? String(v) : null);
+    const target = numOrNull(p.target);
+    return {
+      target: Number.isInteger(target) && target > 0 && target <= 21 ? target : null,
+      include: codes(p.include), exclude: codes(p.exclude),
+      avoid_days: [...new Set(splitCodes(p.avoid_days))].filter((d) => E.DAYS.includes(d)),
+      earliest: time(p.earliest), latest: time(p.latest),
+    };
+  }
+  // Builds and stores three suggestions. Shared by the schedules page and both assistants.
+  function makeOffer(user, term, rawPrefs = {}) {
+    if (!E.OFFER_TERM.test(term)) fail(422, 'term_invalid');
     if (!get('plans', user.id)) fail(409, 'plan_required');
-    const ctx = context(user, term), target = numOrNull(body.target);
-    const { schedules, excluded } = E.generateSchedules(ctx, target && target > 0 ? target : null);
+    const prefs = cleanPrefs(rawPrefs), ctx = { ...context(user, term), prefs };
+    const { schedules, excluded, requested } = E.generateSchedules(ctx, prefs.target, prefs.include.filter((c) => !prefs.exclude.includes(c)));
     clearDerived(user.id);
-    put('offers', { id: user.id, term, target, schedules, excluded, generated_at: host.now(), decision: null });
+    put('offers', { id: user.id, term, target: prefs.target, prefs, schedules, excluded, requested, generated_at: host.now(), decision: null });
+    return { ctx, requested, prefs };
+  }
+  route('POST', 'student/schedules', 'student', ({ user, body }) => {
+    makeOffer(user, body.term, { target: body.target, include: body.include });
     return { body: studentState(user) };
   });
   route('PUT', 'student/schedules/:key', 'student', ({ user, body, params }) => {
@@ -376,6 +426,375 @@ export function createApp(host, { stored, catalogCsv, timetableCsv }) {
     return { body: studentState(user) };
   });
   route('DELETE', 'student/review', 'student', ({ user }) => { for (const r of all('reviews')) if (r.student === user.id) del('reviews', r.id); return { body: studentState(user) }; });
+
+  /* ---------- student assistant ---------- */
+  // Conversation per student. The server's Claude assistant and the built-in rule-based one both write here.
+  const CHAT_KEEP = 60;
+  const chatOf = (uid) => get('chats', uid)?.messages || [];
+  function appendChat(uid, ...msgs) {
+    const messages = [...chatOf(uid), ...msgs.map((m) => ({ role: m.role, text: str(m.text, 4000), show: m.show || null, at: host.now() }))].slice(-CHAT_KEEP);
+    put('chats', { id: uid, messages });
+    return messages;
+  }
+  const say = (u, ar, en) => ((u.language_pref || 'ar') === 'en' ? en : ar);
+  const courseName = (u, c) => (c ? ((u.language_pref || 'ar') === 'en' ? c.name_en || c.name : c.name) : '');
+  const DAY_NAMES = { Sat: ['السبت', 'Saturday'], Sun: ['الأحد', 'Sunday'], Mon: ['الاثنين', 'Monday'], Tue: ['الثلاثاء', 'Tuesday'], Wed: ['الأربعاء', 'Wednesday'], Thu: ['الخميس', 'Thursday'], Fri: ['الجمعة', 'Friday'] };
+  const dayName = (u, d) => say(u, DAY_NAMES[d][0], DAY_NAMES[d][1]);
+  const KEY_NAMES = { balanced: ['تقدّم متوازن', 'Balanced progress'], light: ['عبء أخف', 'Lighter load'], compact: ['أيام أقل', 'Fewer campus days'] };
+  const keyName = (u, k) => say(u, KEY_NAMES[k][0], KEY_NAMES[k][1]);
+
+  // Words that never identify a course on their own.
+  const STOP = new Set(['بدي', 'اريد', 'ابغى', 'شيل', 'اشيل', 'احذف', 'ضيف', 'اضف', 'حط', 'زيد', 'اعيد', 'مادة', 'ماده', 'مواد', 'الماده', 'المواد', 'جدول', 'جداول', 'الجدول', 'ساعه', 'ساعات', 'متطلب', 'كمان', 'بدون', 'بلاش', 'ممكن', 'اسجل', 'سجل', 'نزل', 'please', 'course', 'courses', 'remove', 'add', 'retake', 'with', 'without', 'want', 'take', 'schedule', 'general', 'introduction', 'principles', 'عامه', 'مقدمه', 'مبادئ', 'مختبر', 'lab']);
+  const words = (s) => fold(s).split(/[^ء-يa-z0-9]+/).map((w) => w.replace(/^(وال|بال|لل|ال|و)(?=..)/, '')).filter((w) => w.length >= 4 && !STOP.has(w));
+
+  // Finds the courses a message names: by code, by full (Arabic or English) name, or by a short name
+  // such as "الفيزياء" or "physics". Short names are looked up in `prefer` = { scheduled, plan }:
+  // courses on the current schedules win; otherwise the first matching plan course.
+  function findCourses(text, courses, prefer = null) {
+    const found = new Set();
+    for (const m of String(text).match(/\d{6,12}/g) || []) if (courses[m]) found.add(m);
+    const b = E.bareText(text);
+    const byName = Object.values(courses).filter((c) => [c.name, c.name_en].some((n) => { const k = E.bareText(n); return k.length >= 5 && b.includes(k); }));
+    // "Programming 2" also contains "Programming": keep only the longest names.
+    for (const c of byName) if (!byName.some((o) => o !== c && E.bareText(o.name).includes(E.bareText(c.name)) && o.name.length > c.name.length)) found.add(c.code);
+    if (found.size || !prefer) return [...found];
+    const said = new Set(words(text));
+    if (!said.size) return [];
+    const match = (list) => list.filter((code) => courses[code] && [...words(courses[code].name), ...words(courses[code].name_en)].some((w) => said.has(w)));
+    const scheduled = match(prefer.scheduled || []);
+    return scheduled.length ? scheduled : match(prefer.plan || []).slice(0, 1);
+  }
+
+  // What a course means for this student: in the plan? offered? passed, retake allowed? prerequisites? sections?
+  function checkCourses(u, refs) {
+    const ctx = context(u, get('offers', u.id)?.term || '2026-2'), out = [];
+    for (const ref of refs) {
+      const code = ctx.courses[ref] ? ref : findCourses(ref, ctx.courses)[0];
+      const c = code && ctx.courses[code];
+      if (!c) { out.push({ query: ref, status: 'unknown_course' }); continue; }
+      const grade = ctx.summary.latest[code] || (ctx.summary.passed.includes(code) ? 'P' : null);
+      const base = {
+        code, name: c.name, name_en: c.name_en, credits: c.credits, difficulty: c.difficulty ?? null, grade,
+        prereqs: (c.prereqs || []).map((p) => ({ code: p, name: ctx.courses[p]?.name, passed: ctx.summary.passed.includes(p) })), min_hours: c.min_hours || null,
+        sections: ctx.sections.filter((s) => s.code === code).slice(0, 6).map((s) => ({ section: s.section, days: s.days, start: s.start, end: s.end, instructor: s.instructor, full: E.isFull(s) })),
+      };
+      if (!ctx.curriculum.courses.includes(code)) { out.push({ ...base, status: 'not_in_plan' }); continue; }
+      // Article 12: C or higher cannot be retaken; below C (or F) can, and the new grade replaces the old one.
+      if (ctx.summary.strong.includes(code)) { out.push({ ...base, status: 'passed', retake_allowed: false }); continue; }
+      const offered = base.sections.length > 0;
+      const missing = base.prereqs.filter((p) => !p.passed).map((p) => p.code);
+      const hours = c.min_hours && ctx.summary.completed_hours < c.min_hours ? c.min_hours : null;
+      const status = !offered ? 'not_offered' : missing.length || hours ? 'prereq_missing' : grade ? 'retake_allowed' : 'available';
+      out.push({ ...base, status, missing, needs_hours: hours, retake_allowed: !!grade });
+    }
+    return out;
+  }
+
+  // Compact view of the current suggestions for the assistant to explain.
+  function offerSummary(u) {
+    const offer = get('offers', u.id);
+    if (!offer) return null;
+    const ctx = context(u, offer.term);
+    return {
+      term: offer.term, decision: offer.decision?.key || null, preferences: offer.prefs || null,
+      requested: (offer.requested || []).map((r) => ({ ...r, name: ctx.courses[r.code]?.name || null })),
+      schedules: offer.schedules.map((s) => {
+        const p = present(s, ctx);
+        return {
+          key: s.key, credits: p.eval.credits, days: p.eval.days, blocked: p.eval.blocked, needs_advisor_approval: p.eval.needs_approval,
+          problems: p.eval.checks.filter((c) => c.status === 'block').map((c) => c.id),
+          courses: p.sections.map((x) => ({ code: x.code, name: ctx.courses[x.code]?.name, name_en: ctx.courses[x.code]?.name_en, credits: ctx.courses[x.code]?.credits, section: x.section, days: x.days, start: x.start, end: x.end, instructor: x.instructor })),
+        };
+      }),
+    };
+  }
+
+  // Everything the AI assistant may know about the student. Pseudonym only: no name, university ID or email.
+  function assistantContext(u) {
+    const offer = get('offers', u.id), ctx = context(u, offer?.term || '2026-2'), remaining = remainingOf(ctx), review = reviewOf(u.id);
+    const { units } = E.eligibleUnits(ctx);
+    return {
+      student: u.anonymized_id, assistant_name: u.assistant_name || null, major: u.major, major_plan: ctx.curriculum.name_en, plan_status: ctx.curriculum.status, language: u.language_pref || 'ar',
+      transcript_uploaded: !!ctx.plan, transcript_errors: new Set(ctx.file_errors.map((e) => e.row)).size, transcript_stated: ctx.stated || null,
+      gpa: ctx.summary.gpa, standing: E.standing(ctx.summary.gpa), completed_hours: ctx.summary.completed_hours,
+      plan_total_hours: ctx.curriculum.total_hours, remaining_hours: remaining, limits: E.limits(ctx.summary.gpa, ctx.term, remaining),
+      grades: ctx.summary.latest, passed_courses: ctx.summary.passed, incomplete_courses: ctx.summary.incomplete,
+      failed_courses: Object.keys(ctx.summary.latest).filter((c) => ctx.summary.latest[c] === 'F'),
+      plan_courses: ctx.curriculum.courses.map((code) => ({ code, name: ctx.courses[code]?.name, name_en: ctx.courses[code]?.name_en, credits: ctx.courses[code]?.credits, year: ctx.courses[code]?.year, difficulty: ctx.courses[code]?.difficulty })),
+      can_take_this_term: units.flatMap((x) => x.codes),
+      current_offer: offerSummary(u), helper_review: review ? { status: review.status, reply: review.reply?.text || null, recommended: review.reply?.recommended || null } : null,
+    };
+  }
+
+  /* Built-in assistant: understands formal Arabic, Levantine colloquial and English with keyword rules,
+     and runs the same actions as the AI assistant. Used offline and when no AI key is configured. */
+  const fold = (s) => String(s || '').toLowerCase().replace(/[إأآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/[ً-ْـ]/g, '');
+  const DAY_RE = { Sat: /سبت|saturday|\bsat\b/, Sun: /الاحد|يوم احد|sunday|\bsun\b/, Mon: /اثنين|الاتنين|تنين|monday|\bmon\b/, Tue: /ثلاثاء|ثلاثا|تلاته|التلات|tuesday|\btue\b/, Wed: /اربعاء|اربعا|wednesday|\bwed\b/, Thu: /خميس|thursday|\bthu\b/, Fri: /جمعه|friday|\bfri\b/ };
+  const RE = {
+    approve: /اعتمد|اعتماد|ثبت|ثبتلي|تثبيت|approve|confirm|lock it/,
+    helper: /مرشد|المساعد الاكاديمي|تواصل|احكي مع|حكي مع|helper|advisor|human|staff/,
+    // Also with the attached "و" ("وما بدي", "ومش").
+    no: /(^|\s)و?(لا|لأ|مش|مو|ما|بلاش|بدون|no|not|dont|don't|without)(\s|$)/,
+    remove: /شيل|اشيل|شيلي|احذف|حذف|امسح|بلاش|ما بدي|مش بدي|مابدي|بدون|الغي|الغاء|طلع|remove|drop|delete|without|exclude|take out|get rid/,
+    retake: /اعيد|اعاده|بعيد|برجع|ارجع|يرجع|رجع|تحسين|retake|repeat|again|improve/,
+    free: /فاضي|فاضيه|عطله|اجازه|فراغ|بدون دوام|ما بدي دوام|مش بدي دوام|ما بدي اداوم|بلاش|off|free|no class|without class|avoid/,
+    lighter: /خفف|اخف|ساعات اقل|اقل ساعات|اقل شوي|lighter|fewer hours|less hours|reduce/,
+    heavier: /زيد الساعات|اكثر ساعات|ساعات اكثر|زيدلي|زود|more hours|heavier|increase/,
+    reset: /من جديد|من الاول|ابدا من جديد|امسح الشروط|بدون شروط|reset|start over|clear (my )?(conditions|preferences)/,
+    gpa: /معدل|gpa|average|grade point/,
+    hours: /ساعات|ساعه|hours|credits/,
+    done: /قطعت|خلصت|انجزت|منجز|مقطوع|اخذت|نجحت|معي|completed|done|earned|passed|finished/,
+    left: /باقي|ضايل|ضل|متبقي|بقي|ظايل|left|remaining|to go/,
+    limit: /بقدر|اقدر|مسموح|يحق|الحد|اقصى|اعلى|ادنى|اقل اشي|max|min|allowed|limit|can i take/,
+    grad: /تخرج|اتخرج|خريج|graduat/,
+    standing: /انذار|probation|standing|وضعي|حالتي|وضعي الاكاديمي|تقديري/,
+    failed: /رسبت|راسب|ساقط|سقطت|failed|\bfail\b|\bf\b/,
+    passedList: /(شو|ايش|وش|اي|which|what|list).*(مواد|مادة|courses).*(نجحت|اخذت|خلصت|passed|took|done)|(نجحت|اخذت|خلصت|passed|took).*(فيها|مواد|courses)/,
+    canTake: /(شو|ايش|وش|اي|which|what).*(بقدر|اقدر|ممكن|مسموح|متاح|can|available).*(اخذ|اسجل|انزل|انزله|take|register)/,
+    courseQ: /متطلب|متطلبات|prereq|requisite|وقت|موعد|امتى|متى|شعب|شعبه|مين بدرس|مين الدكتور|الدكتور|دكتور المادة|صعوبه|صعبه|صعب|ساعاتها|كم ساعه|section|time|when|instructor|difficult|hard|credits/,
+    mySchedule: /جدولي المعتمد|المعتمد|approved schedule|my schedule/,
+    showSched: /(وريني|اعرض|فرجيني|شوفني|ورجيني|show|display|see).*(جداول|جدول|schedule)/,
+    schedule: /جدول|جداول|اقترح|اقتراح|سجل|سجللي|تسجيل|نزل|نزللي|انزل|schedule|suggest|register|plan my|options/,
+    question: /[?؟]|(^|\s)(شو|ايش|وش|كم|قديش|قداش|متى|امتى|وين|مين|ليش|هل|كيف|شلون|what|how|when|where|who|which|why|is|are|do|does|can)(\s|$)/,
+    thanks: /شكرا|يسلمو|مشكور|يعطيك العافيه|تسلم|thanks|thank you|thx/,
+    hello: /^(مرحبا|مرحبتين|هلا|اهلا|السلام|سلام|صباح|مسا|hi|hello|hey|good (morning|evening))/,
+  };
+  const ORDINAL = [[/الاول|اول واحد|first|\b1\b|رقم 1/, 0], [/الثاني|التاني|second|\b2\b|رقم 2/, 1], [/الثالث|التالت|third|\b3\b|رقم 3/, 2]];
+
+  // Times like "بعد 10" / "before 2pm". Hours up to 7 without am/pm are read as afternoon.
+  function parseTimes(n) {
+    const out = {};
+    const hour = (h, m, pm) => { let x = Number(h); if (pm || (x >= 1 && x <= 7)) x = x < 12 ? x + 12 : x; return x >= 6 && x <= 22 ? String(x).padStart(2, '0') + ':' + (m || '00') : null; };
+    const after = n.match(/(بعد|من بعد|ابلش|ابدا|بلش|start|after|from)\s*(الساعه|الساعة|at)?\s*(\d{1,2})(?::(\d{2}))?\s*(pm|م|مساء)?/);
+    const before = n.match(/(قبل|لحد|لغايه|لغاية|حتى|اخلص|اروح|خلص|before|until|till|end by|finish by)\s*(الساعه|الساعة|at)?\s*(\d{1,2})(?::(\d{2}))?\s*(pm|م|مساء)?/);
+    // "ما بدي محاضرات قبل 10" (nothing before 10) means start at 10; "no classes after 3" means end by 3.
+    const negated = RE.no.test(n);
+    if (after) out[negated ? 'latest' : 'earliest'] = hour(after[3], after[4], after[5]);
+    if (before) out[negated ? 'earliest' : 'latest'] = hour(before[3], before[4], before[5]);
+    if (!after && /(بكير|الصبح بكير|الصبح|early|morning)/.test(n) && RE.no.test(n)) out.earliest = '10:00';
+    if (!before && /(متاخر|المسا|late|evening)/.test(n) && RE.no.test(n)) out.latest = '15:00';
+    return out;
+  }
+  // Credit hours asked for: "15 ساعة", "18 hours", or a bare 9-21 when no time is being discussed.
+  function parseCredits(n, hasTime) {
+    const m = n.match(/(\d{1,2})\s*(ساعه|ساعات|hours?|credits?|ch)(?![a-z])/) || n.match(/(ساعات|hours|credits)\s*(\d{1,2})/);
+    if (m) return Number(m[1].match(/\d/) ? m[1] : m[2]);
+    if (hasTime) return null;
+    const bare = n.match(/(^|\D)(\d{1,2})(\D|$)/);
+    return bare && Number(bare[2]) >= 9 && Number(bare[2]) <= 30 ? Number(bare[2]) : null;
+  }
+
+  function approveKey(u, key) {
+    const offer = get('offers', u.id), s = offer?.schedules.find((x) => x.key === key);
+    if (!s) return { ok: false, text: say(u, 'لم أجد هذا الجدول.', 'I could not find that schedule.') };
+    const ev = present(s, context(u, offer.term)).eval;
+    if (ev.blocked) return { ok: false, text: say(u, `جدول "${keyName(u, key)}" يخالف قاعدة في الدليل ولا يمكن اعتماده. اختر جدولاً آخر أو اطلب تعديله.`, `The "${keyName(u, key)}" schedule breaks a rule and cannot be approved. Pick another or ask me to change it.`) };
+    if (ev.needs_approval && !overloadApproved(u.id, s.section_ids)) return { ok: false, text: say(u, `جدول "${keyName(u, key)}" فيه أكثر من 18 ساعة، فيحتاج توصية المرشد الأكاديمي أولاً. هل أحوّلك إلى المرشد؟`, `"${keyName(u, key)}" has more than 18 hours, so an advisor must recommend it first. Shall I connect you with the advisor?`), show: 'helper' };
+    put('offers', { ...offer, decision: { key, at: host.now() } });
+    return { ok: true, text: say(u, `تم اعتماد جدول "${keyName(u, key)}" (${ev.credits} ساعة) وحُفظ في "جدولي المعتمد". تذكّر أن تثبّته في نظام التسجيل قبل انتهاء فترة السحب والإضافة.`, `The "${keyName(u, key)}" schedule (${ev.credits} hours) is approved and saved under "My approved schedule". Remember to confirm it in the registration system before add/drop ends.`), show: 'approved' };
+  }
+
+  function ruleReply(u, text) {
+    const n = fold(text), has = (re) => re.test(n);
+    const offer = get('offers', u.id), plan = get('plans', u.id);
+    const ctx = context(u, offer?.term || '2026-2'), s = ctx.summary, remaining = remainingOf(ctx), lim = E.limits(s.gpa, ctx.term, remaining);
+    const scheduled = [...new Set((offer?.schedules || []).flatMap((x) => x.section_ids.map((id) => get('sections', id)?.code)).filter(Boolean))];
+    const named = findCourses(text, ctx.courses, { scheduled, plan: ctx.curriculum.courses });
+    const times = parseTimes(n), credits = parseCredits(n, !!(times.earliest || times.latest));
+    const days = Object.keys(DAY_RE).filter((d) => DAY_RE[d].test(n));
+    const total = ctx.curriculum.total_hours;
+    const gpaText = s.gpa === null ? say(u, 'غير محسوب بعد', 'not computed yet') : s.gpa.toFixed(2);
+    const stateLine = () => say(u,
+      `معدلك التراكمي: ${gpaText} · الساعات المنجزة: ${s.completed_hours}${total ? ` من ${total}` : ''}${remaining !== null ? ` · المتبقي: ${remaining} ساعة` : ''}`,
+      `Cumulative GPA: ${gpaText} · Completed hours: ${s.completed_hours}${total ? ` of ${total}` : ''}${remaining !== null ? ` · Remaining: ${remaining} hours` : ''}`);
+    const rangeText = () => say(u, `من ${lim.min} إلى ${lim.max} ساعة${lim.absolute > lim.max ? `، وحتى ${lim.absolute} بموافقة المرشد لأن معدلك 3.0 أو أكثر` : ''}${lim.graduating ? ' (متوقع تخرجك هذا الفصل)' : ''}${lim.probation ? ' (لأنك تحت الإنذار الأكاديمي)' : ''}`,
+      `${lim.min} to ${lim.max} hours${lim.absolute > lim.max ? `, or up to ${lim.absolute} with advisor approval since your GPA is 3.0+` : ''}${lim.graduating ? ' (you are expected to graduate this term)' : ''}${lim.probation ? ' (you are on academic probation)' : ''}`);
+    const needPlan = () => ({ text: say(u, 'أحتاج خطتك الدراسية أو كشف علاماتك أولاً. ارفعها من هنا (PDF أو صورة أو CSV):', 'I need your study plan or transcript first. Upload it here (PDF, image or CSV):'), show: 'upload' });
+    const courseLine = (r) => {
+      const name = courseName(u, ctx.courses[r.code]);
+      const pre = r.prereqs?.length ? say(u, ` · المتطلب السابق: ${r.prereqs.map((p) => `${p.name || p.code} ${p.passed ? '✓' : '✗'}`).join('، ')}`, ` · Prerequisite: ${r.prereqs.map((p) => `${courseName(u, ctx.courses[p.code]) || p.code} ${p.passed ? '✓' : '✗'}`).join(', ')}`) : '';
+      const secs = r.sections?.length ? say(u, `\n  الشعب: ${r.sections.slice(0, 3).map((x) => `${x.section}: ${x.days.map((d) => dayName(u, d)).join(' ')} ${x.start}-${x.end}${x.instructor ? ` (${x.instructor})` : ''}`).join(' | ')}`, `\n  Sections: ${r.sections.slice(0, 3).map((x) => `${x.section}: ${x.days.join(' ')} ${x.start}-${x.end}${x.instructor ? ` (${x.instructor})` : ''}`).join(' | ')}`) : '';
+      const status = {
+        not_in_plan: say(u, 'غير موجودة في خطتك الدراسية', 'not in your study plan'),
+        passed: say(u, `نجحت فيها بتقدير ${r.grade}، ولا يجوز إعادتها لأن التقدير C أو أعلى (المادة 12)`, `passed with ${r.grade}; it cannot be retaken because the grade is C or higher (Article 12)`),
+        retake_allowed: say(u, `أخذتها سابقاً بتقدير ${r.grade}، ويجوز إعادتها لتحسين التقدير وتُحتسب العلامة الأخيرة (المادة 12)`, `taken before with ${r.grade}; you may retake it and the new grade replaces the old one (Article 12)`),
+        not_offered: say(u, 'غير مطروحة في هذا الفصل', 'not offered this term'),
+        prereq_missing: say(u, `لا يمكنك تسجيلها الآن${r.needs_hours ? ` (تشترط إنهاء ${r.needs_hours} ساعة)` : ' (متطلب سابق غير منجز)'}`, `you cannot take it yet${r.needs_hours ? ` (needs ${r.needs_hours} completed hours)` : ' (prerequisite not passed)'}`),
+        available: say(u, 'متاحة لك هذا الفصل', 'available to you this term'),
+      }[r.status];
+      return `• ${name} (${r.code}) - ${r.credits} ${say(u, 'ساعات', 'hours')}${r.difficulty ? say(u, ` · الصعوبة ${r.difficulty}/5`, ` · difficulty ${r.difficulty}/5`) : ''}: ${status}${pre}${secs}`;
+    };
+
+    // Changes the wishes, rebuilds the three suggestions and explains the result.
+    const rebuild = (prefs, notes = []) => {
+      const { requested, prefs: p } = makeOffer(u, offer?.term || '2026-2', prefs);
+      const fresh = get('offers', u.id), list = fresh.schedules;
+      for (const r of requested.filter((x) => x.status !== 'placed' && x.status !== 'not_in_plan')) {
+        const why = { prereq: say(u, 'متطلب سابق غير منجز', 'prerequisite not passed'), passed: say(u, `نجحت فيها بتقدير ${r.grade} ولا تُعاد (المادة 12)`, `passed with ${r.grade}, cannot be retaken (Article 12)`), offered: say(u, 'غير مطروحة هذا الفصل', 'not offered this term'), prefs: say(u, 'لا توجد شعبة تناسب الأيام أو الأوقات التي طلبتها', 'no section fits the days or times you asked for'), capacity: say(u, 'كل الشعب ممتلئة', 'all sections are full') }[r.status] || say(u, 'لا يوجد وقت مناسب مع باقي المواد', 'no free slot alongside the other courses');
+        notes.push(say(u, `لم أستطع وضع "${courseName(u, ctx.courses[r.code])}": ${why}.`, `I could not place "${courseName(u, ctx.courses[r.code])}": ${why}.`));
+      }
+      const conds = [];
+      if (p.target) conds.push(say(u, `حتى ${p.target} ساعة`, `up to ${p.target} hours`));
+      if (p.avoid_days.length) conds.push(say(u, `بدون دوام يوم ${p.avoid_days.map((d) => dayName(u, d)).join(' و')}`, `no classes on ${p.avoid_days.map((d) => dayName(u, d)).join(', ')}`));
+      if (p.earliest) conds.push(say(u, `تبدأ بعد ${p.earliest}`, `starting after ${p.earliest}`));
+      if (p.latest) conds.push(say(u, `تنتهي قبل ${p.latest}`, `ending by ${p.latest}`));
+      if (p.include.length) conds.push(say(u, `مع ${p.include.map((c) => courseName(u, ctx.courses[c])).join('، ')}`, `with ${p.include.map((c) => courseName(u, ctx.courses[c])).join(', ')}`));
+      if (p.exclude.length) conds.push(say(u, `بدون ${p.exclude.map((c) => courseName(u, ctx.courses[c])).join('، ')}`, `without ${p.exclude.map((c) => courseName(u, ctx.courses[c])).join(', ')}`));
+      const evals = list.map((x) => present(x, ctx).eval);
+      // Nothing that meets the rules: say why instead of presenting rule-breaking options as fine.
+      if (list.length && evals.every((e) => e.blocked)) {
+        const under = evals.every((e) => e.checks.some((c) => c.id === 'credit_min' && c.status === 'block'));
+        const best = Math.max(...evals.map((e) => e.credits));
+        return {
+          text: [stateLine(), under
+            ? say(u, `مع هذه الشروط أقصى ما أقدر أوصله ${best} ساعة، وهذا أقل من الحد الأدنى ${lim.min} ساعة (المادة 3). خفّف أحد الشروط، مثلاً اترك يوم الفراغ أو وسّع الأوقات.`, `With these conditions the most I can reach is ${best} hours, below the ${lim.min}-hour minimum (Article 3). Relax one condition, e.g. drop the free day or widen the hours.`)
+            : say(u, 'الجداول الممكنة بهذه الشروط تخالف قاعدة في دليل التسجيل. خفّف أحد الشروط وسأعيد المحاولة.', 'The schedules possible with these conditions break a rule in the guide. Relax one condition and I will try again.'),
+          conds.length ? say(u, `شروطك الحالية: ${conds.join(' · ')}`, `Your conditions: ${conds.join(' · ')}`) : '', ...notes].filter(Boolean).join('\n'),
+          show: 'schedules',
+        };
+      }
+      const head = list.length
+        ? say(u, `جهزت لك ${list.length} جداول (${list.map((x) => `${keyName(u, x.key)}: ${present(x, ctx).eval.credits} ساعة`).join('، ')})، كلها خالية من التعارض وفق دليل التسجيل.`, `Here are ${list.length} schedules (${list.map((x) => `${keyName(u, x.key)}: ${present(x, ctx).eval.credits} h`).join(', ')}), all conflict-free under the Registration Guide.`)
+        : say(u, 'لم أجد جداول تحقق كل هذه الشروط. جرّب تخفيف أحد الشروط (مثلاً يوم فراغ أقل أو وقت أوسع).', 'No schedule meets all of these conditions. Try relaxing one (fewer free days or a wider time window).');
+      const lines = [stateLine(), head, conds.length ? say(u, `شروطك الحالية: ${conds.join(' · ')}`, `Your conditions: ${conds.join(' · ')}`) : '', ...notes,
+        list.length ? say(u, 'بدك تعدّل شي؟ (مثلاً: "شيل الفيزياء"، "بدي الخميس فاضي"، "بعد الساعة 10") أو بتحب تتواصل مع المرشد الأكاديمي قبل الاعتماد، أو أعتمدلك واحد منهم؟', 'Want to change anything (e.g. "remove Physics", "keep Thursday free", "after 10")? Or contact the academic advisor first, or shall I approve one?') : ''];
+      return { text: lines.filter(Boolean).join('\n'), show: list.length ? 'schedules' : null };
+    };
+
+    // 1. Approving, possibly a specific schedule ("اعتمد الأول", "approve the lighter one").
+    if (has(RE.approve) && !(has(RE.no) && /(لا|مش|ما|no|dont|don't)\s*(تعتمد|اعتمد|approve)/.test(n))) {
+      if (!offer?.schedules.length) return { text: say(u, 'لا توجد جداول لاعتمادها بعد. اطلب مني اقتراح الجداول أولاً.', 'There are no schedules to approve yet. Ask me to suggest some first.') };
+      const byWord = has(/متوازن|balanced/) ? 'balanced' : has(/اخف|خفيف|light/) ? 'light' : has(/ايام اقل|اقل ايام|compact|fewer days/) ? 'compact' : null;
+      const byOrder = ORDINAL.find(([re]) => re.test(n));
+      const key = byWord || (byOrder && offer.schedules[byOrder[1]]?.key) || (offer.schedules.length === 1 ? offer.schedules[0].key : null);
+      if (key) return approveKey(u, key);
+      return { text: say(u, 'أي جدول بدك أعتمد؟ اضغط "اعتمد هذا الجدول" تحت الجدول، أو اكتب مثلاً "اعتمد الأول".', 'Which schedule should I approve? Press "Approve this schedule" under it, or write e.g. "approve the first one".'), show: 'decide' };
+    }
+    // 2. Advisor (unless the student is declining it: "لا ما بدي المرشد").
+    if (has(RE.helper) && !has(RE.no)) {
+      if (!offer?.schedules.length) return { text: say(u, 'بتقدر تتواصل مع المرشد الأكاديمي بعد ما أقترح عليك الجداول. اطلب مني الجداول أولاً.', 'You can contact the academic advisor once I have suggested schedules. Ask me for schedules first.'), show: plan ? null : 'upload' };
+      return { text: say(u, 'اكتب سؤالك للمرشد الأكاديمي في النموذج تحت، وبوصله بدون اسمك أو رقمك الجامعي.', 'Write your question for the academic advisor below. It reaches them without your name or university ID.'), show: 'helper' };
+    }
+    if (has(RE.helper) && has(RE.no)) return offer?.schedules.length ? { text: say(u, 'تمام، بدون مرشد. أي جدول بدك أعتمد؟', 'Fine, no advisor. Which schedule should I approve?'), show: 'decide' } : { text: say(u, 'تمام. اطلب مني الجداول متى ما بدك.', 'Fine. Ask me for schedules whenever you like.') };
+    if (has(RE.thanks)) return { text: say(u, 'العفو! إذا احتجت أي تعديل على جدولك أنا هون.', 'You are welcome! I am here if you need any change to your schedule.') };
+
+    // 3. Questions about the student (answered even before schedules exist).
+    if (!plan && (has(RE.gpa) || has(RE.hours) || has(RE.grad) || has(RE.schedule) || named.length)) return needPlan();
+    const asking = has(RE.question);
+    if (has(RE.gpa) && !has(RE.schedule)) {
+      const st = E.standing(s.gpa);
+      const label = { excellent: say(u, 'ممتاز', 'Excellent'), very_good: say(u, 'جيد جداً', 'Very good'), good: say(u, 'جيد', 'Good'), pass: say(u, 'مقبول', 'Pass'), probation: say(u, 'تحت الإنذار الأكاديمي', 'on academic probation'), none: '-' }[st];
+      return { text: [stateLine(), say(u, `تقديرك: ${label}.`, `Standing: ${label}.`), st === 'probation' ? say(u, 'لأن معدلك أقل من 2.0 تقدر تسجّل 12 ساعة كحد أقصى ومادة صعبة وحدة فقط (المادة 5 و11).', 'Because your GPA is below 2.0 you may take at most 12 hours and one hard course (Articles 5 and 11).') : '', ctx.stated?.gpa != null && Math.abs(ctx.stated.gpa - (s.gpa ?? 0)) > 0.01 ? say(u, `ملاحظة: كشفك يذكر معدل ${ctx.stated.gpa}، والمحسوب من موادك ${gpaText}.`, `Note: your transcript states ${ctx.stated.gpa}; your courses compute to ${gpaText}.`) : ''].filter(Boolean).join('\n') };
+    }
+    if (has(RE.grad)) {
+      const gp = Object.values(ctx.courses).find((c) => /مشروع تخرج 1|graduation project 1/i.test(c.name + ' ' + c.name_en));
+      return { text: [stateLine(), remaining === null ? say(u, 'خطة تخصصك لا تحدد مجموع الساعات بعد، لذلك لا أستطيع حساب موعد تخرجك. راجع دائرة القبول والتسجيل.', 'Your major plan has no total hours yet, so I cannot work out your graduation. Please check with Admissions and Registration.') : lim.graduating ? say(u, `أنت متوقع تخرجك هذا الفصل (متبقٍ ${remaining} ساعة)، لذلك يحق لك تسجيل حتى 21 ساعة.`, `You are expected to graduate this term (${remaining} hours left), so you may take up to 21 hours.`) : say(u, `متبقٍ لك ${remaining} ساعة للتخرج. يشترط للتخرج معدل تراكمي لا يقل عن 2.0 واجتياز كل المواد الإجبارية ومنها مشروع التخرج (المادة 17).`, `You have ${remaining} hours left. Graduation also needs a cumulative GPA of at least 2.0 and every required course, including the graduation project (Article 17).`), gp && !s.passed.includes(gp.code) ? (s.completed_hours >= (gp.min_hours || 0) ? say(u, `يمكنك تسجيل ${gp.name} الآن.`, `You can register ${gp.name_en} now.`) : say(u, `تحتاج ${gp.min_hours - s.completed_hours} ساعة إضافية قبل تسجيل ${gp.name}.`, `You need ${gp.min_hours - s.completed_hours} more hours before ${gp.name_en}.`)) : ''].filter(Boolean).join('\n') };
+    }
+    if (has(RE.standing)) return { text: [stateLine(), lim.probation ? say(u, 'أنت تحت الإنذار الأكاديمي (معدل أقل من 2.0): الحد الأقصى 12 ساعة ومادة صعبة وحدة، ويرتفع الإنذار عندما يصبح معدلك 2.0 أو أكثر (المادة 5).', 'You are on academic probation (GPA below 2.0): at most 12 hours and one hard course; it is lifted once your GPA reaches 2.0 (Article 5).') : say(u, 'لست تحت الإنذار الأكاديمي.', 'You are not on academic probation.')].join('\n') };
+    if (has(RE.hours) && (has(RE.limit) || (asking && !has(RE.done) && !has(RE.left) && credits === null))) return { text: say(u, `المسموح لك هذا الفصل: ${rangeText()}.`, `You may take ${rangeText()} this term.`) };
+    if (has(RE.hours) && (has(RE.done) || has(RE.left)) && !named.length) return { text: stateLine() };
+    if (has(RE.failed) && asking && !named.length) {
+      const failed = Object.keys(s.latest).filter((c) => s.latest[c] === 'F');
+      return { text: failed.length ? say(u, `المواد التي رسبت فيها: ${failed.map((c) => courseName(u, ctx.courses[c])).join('، ')}. يمكنك إعادتها، وتُحتسب العلامة الأخيرة في معدلك (المادة 12). بدك أضيفها للجدول؟`, `Failed courses: ${failed.map((c) => courseName(u, ctx.courses[c])).join(', ')}. You can retake them and the new grade replaces the old one (Article 12). Shall I add them?`) : say(u, 'ما في مواد راسب فيها. 👍', 'You have not failed any course. 👍') };
+    }
+    if (has(RE.passedList) && !named.length) {
+      const list = s.passed.map((c) => `${courseName(u, ctx.courses[c]) || c} (${s.latest[c] || 'P'})`);
+      return { text: [stateLine(), list.length ? say(u, `المواد التي نجحت فيها (${list.length}): ${list.join('، ')}`, `Courses you passed (${list.length}): ${list.join(', ')}`) : say(u, 'لا توجد مواد ناجحة في خطتك المرفوعة.', 'No passed courses in your uploaded plan.')].join('\n') };
+    }
+    if (has(RE.canTake) && !named.length) {
+      const { units } = E.eligibleUnits(ctx), codes = units.flatMap((x) => x.codes);
+      return { text: codes.length ? say(u, `المواد التي تستطيع تسجيلها هذا الفصل (${codes.length}): ${codes.map((c) => courseName(u, ctx.courses[c])).join('، ')}.\nبدك أبني منها جداول؟`, `Courses you can take this term (${codes.length}): ${codes.map((c) => courseName(u, ctx.courses[c])).join(', ')}.\nShall I build schedules from them?`) : say(u, 'لا توجد مواد متاحة لك هذا الفصل من خطتك.', 'No course from your plan is open to you this term.') };
+    }
+    if (has(RE.mySchedule) && !has(/اقترح|suggest/)) {
+      const d = offer?.decision && offer.schedules.find((x) => x.key === offer.decision.key);
+      return d ? { text: say(u, `جدولك المعتمد: "${keyName(u, d.key)}" (${present(d, ctx).eval.credits} ساعة).`, `Your approved schedule: "${keyName(u, d.key)}" (${present(d, ctx).eval.credits} hours).`), show: 'approved' } : { text: say(u, 'لم تعتمد جدولاً بعد.', 'You have not approved a schedule yet.'), show: offer?.schedules.length ? 'decide' : null };
+    }
+    // A question about specific courses ("شو متطلب تراكيب البيانات؟", "when is Algorithms?").
+    if (named.length && asking && has(RE.courseQ) && !has(RE.remove) && !has(RE.retake)) return { text: checkCourses(u, named).map(courseLine).join('\n') };
+    if (named.length && asking && !has(RE.schedule) && !has(RE.remove) && !has(RE.retake) && !/(ضيف|حط|زيد|بدي|اريد|add|include)/.test(n)) return { text: checkCourses(u, named).map(courseLine).join('\n') };
+
+    // 4. Building and changing the suggestions.
+    const p = { ...(offer?.prefs || {}), include: [...(offer?.prefs?.include || [])], exclude: [...(offer?.prefs?.exclude || [])], avoid_days: [...(offer?.prefs?.avoid_days || [])] };
+    let changed = false;
+    const notes = [];
+    if (has(RE.reset)) { Object.assign(p, { target: null, include: [], exclude: [], avoid_days: [], earliest: null, latest: null }); changed = true; notes.push(say(u, 'مسحت كل الشروط السابقة.', 'I cleared your previous conditions.')); }
+    if (credits !== null) {
+      if (credits < lim.min || credits > lim.absolute) return { text: say(u, `ما بقدر أعمل جدول من ${credits} ساعة. المسموح لك ${rangeText()}.`, `I cannot build a ${credits}-hour schedule. You may take ${rangeText()}.`) };
+      p.target = credits; changed = true;
+      if (credits > lim.max) notes.push(say(u, 'أكثر من 18 ساعة يحتاج موافقة المرشد الأكاديمي قبل الاعتماد.', 'More than 18 hours needs academic advisor approval before you can approve it.'));
+    } else if (has(RE.lighter)) { const cur = p.target || (offer ? Math.max(...offer.schedules.map((x) => present(x, ctx).eval.credits), lim.min) : lim.max); p.target = Math.max(lim.min, cur - 3); changed = true; }
+    else if (has(RE.heavier)) { const cur = p.target || (offer ? Math.max(...offer.schedules.map((x) => present(x, ctx).eval.credits), lim.min) : lim.min); p.target = Math.min(lim.max, cur + 3); changed = true; }
+    if (days.length) {
+      const wantsOff = has(RE.free) || has(RE.no);
+      if (wantsOff) p.avoid_days = [...new Set([...p.avoid_days, ...days])];
+      else p.avoid_days = p.avoid_days.filter((d) => !days.includes(d));
+      changed = true;
+    }
+    if (times.earliest) { p.earliest = times.earliest; changed = true; }
+    if (times.latest) { p.latest = times.latest; changed = true; }
+    if (named.length) {
+      const checks = checkCourses(u, named);
+      if (has(RE.remove) && !has(RE.retake)) {
+        p.exclude = [...new Set([...p.exclude, ...named])]; p.include = p.include.filter((c) => !named.includes(c)); changed = true;
+        notes.push(say(u, `شلت ${named.map((c) => courseName(u, ctx.courses[c])).join('، ')} من الجداول.`, `Removed ${named.map((c) => courseName(u, ctx.courses[c])).join(', ')} from the schedules.`));
+      } else {
+        for (const r of checks) {
+          if (r.status === 'not_in_plan') notes.push(say(u, `مادة "${courseName(u, ctx.courses[r.code])}" (${r.code}) غير موجودة في خطتك الدراسية، لذلك لم أضفها.`, `"${courseName(u, ctx.courses[r.code])}" (${r.code}) is not in your study plan, so I did not add it.`));
+          else if (r.status === 'passed') notes.push(say(u, `"${courseName(u, ctx.courses[r.code])}" نجحت فيها بتقدير ${r.grade}، وحسب المادة 12 من الدليل لا يجوز إعادة مادة نجحت فيها بتقدير C أو أعلى.`, `You passed "${courseName(u, ctx.courses[r.code])}" with ${r.grade}; under Article 12 a course passed with C or higher cannot be retaken.`));
+          else {
+            if (r.retake_allowed) notes.push(say(u, `أضفت "${courseName(u, ctx.courses[r.code])}" كإعادة (تقديرك السابق ${r.grade})؛ تُحتسب العلامة الأخيرة في معدلك (المادة 12).`, `Added "${courseName(u, ctx.courses[r.code])}" as a retake (previous grade ${r.grade}); the new grade replaces the old one (Article 12).`));
+            p.include = [...new Set([...p.include, r.code])]; p.exclude = p.exclude.filter((c) => c !== r.code); changed = true;
+          }
+        }
+      }
+    }
+    // Nothing could be changed (a course outside the plan, or passed with C or higher): explain why.
+    if (!changed && notes.length && !has(RE.schedule)) return { text: notes.join('\n') };
+    if (changed || has(RE.schedule) || has(RE.showSched)) {
+      if (!changed && has(RE.showSched) && offer?.schedules.length) return { text: [stateLine(), say(u, 'هاي الجداول المقترحة حالياً:', 'Here are your current suggestions:')].join('\n'), show: 'schedules' };
+      if (!changed && !has(RE.schedule) && notes.length) return { text: notes.join('\n') };
+      return rebuild(p, notes);
+    }
+    // Greets by first name and introduces itself by the name the student chose.
+    const first = (u.full_name || '').trim().split(/\s+/)[0] || '', bot = u.assistant_name || say(u, 'مساعدك', 'your assistant');
+    if (has(RE.hello)) return { text: say(u, `أهلاً ${first ? first + '! ' : 'فيك! '}أنا ${bot}. ${plan ? stateLine() + '\n' : ''}بتقدر تسألني عن معدلك وساعاتك وموادك، أو تطلب مني 3 جداول وتعدّل عليها بأسلوبك.`, `Hi ${first || 'there'}! I am ${bot}. ${plan ? stateLine() + '\n' : ''}Ask me about your GPA, hours and courses, or ask for 3 schedules and adjust them in your own words.`) };
+    // Not understood: say so (Article 19) and show what is possible.
+    return { text: say(u, `ما فهمت طلبك تماماً. إذا كان سؤالك غير مذكور في دليل التسجيل، راجع دائرة القبول والتسجيل.\nبتقدر تسألني مثلاً:\n• "شو معدلي؟" / "قديش ضايلي ساعات؟"\n• "شو متطلب تراكيب البيانات؟"\n• "اقترحلي جدول 15 ساعة بدون الخميس"\n• "شيل الفيزياء" / "ضيف الخوارزميات" / "بدي أعيد مادة ..."\n• "اعتمد الأول" أو "بدي أتواصل مع المرشد"`, `I did not quite get that. If your question is not covered by the Registration Guide, please ask Admissions and Registration.\nYou can ask, for example:\n• "What is my GPA?" / "How many hours are left?"\n• "What is the prerequisite of Data Structures?"\n• "Suggest 15 hours with Thursday free"\n• "Remove Physics" / "Add Algorithms" / "I want to retake ..."\n• "Approve the first one" or "I want to contact the advisor"`) };
+  }
+
+  route('GET', 'student/chat', 'student', ({ user }) => ({ body: { messages: chatOf(user.id) } }));
+  route('DELETE', 'student/chat', 'student', ({ user }) => { del('chats', user.id); return { body: { messages: [] } }; });
+  route('POST', 'student/chat', 'student', ({ user, body }) => {
+    const text = str(body.text, 2000);
+    if (!text) fail(422, 'required', { field: 'text' });
+    // Answer in the language the student wrote in; the account setting decides only for mixed or numeric text.
+    const lang = /[ء-ي]/.test(text) ? 'ar' : /[a-z]{2}/i.test(text) ? 'en' : user.language_pref;
+    const reply = ruleReply({ ...user, language_pref: lang }, text);
+    const messages = appendChat(user.id, { role: 'user', text }, { role: 'assistant', text: reply.text, show: reply.show });
+    return { body: { messages, state: studentState(user), assistant: 'rules' } };
+  });
+  // Used by the server's AI assistant: anonymized context, and the redacted message it may send onward.
+  route('POST', 'student/assistant/context', 'student', ({ user, body }) => ({
+    body: { context: assistantContext(user), message: redact(str(body.text, 2000), user), history: chatOf(user.id).slice(-20).map((m) => ({ role: m.role, text: redact(m.text, user) })) },
+  }));
+  route('POST', 'student/assistant/check-courses', 'student', ({ user, body }) => ({ body: { results: checkCourses(user, (Array.isArray(body.courses) ? body.courses : [body.courses]).map((x) => str(String(x ?? ''), 120)).filter(Boolean).slice(0, 10)) } }));
+  // The AI sends the full set of wishes each time; courses outside the plan are reported, never scheduled.
+  route('POST', 'student/assistant/schedules', 'student', ({ user, body }) => {
+    const term = body.term || get('offers', user.id)?.term || '2026-2';
+    const asked = [...new Set(splitCodes(body.include))].slice(0, 10);
+    const checks = checkCourses(user, asked);
+    const ok = checks.filter((c) => c.status !== 'not_in_plan' && c.status !== 'unknown_course' && c.status !== 'passed').map((c) => c.code);
+    makeOffer(user, term, { target: body.target, include: ok, exclude: body.exclude, avoid_days: body.avoid_days, earliest: body.earliest, latest: body.latest });
+    return { body: { offer: offerSummary(user), not_scheduled: checks.filter((c) => !ok.includes(c.code)).map((c) => ({ code: c.code, query: c.query, status: c.status, grade: c.grade })) } };
+  });
+  route('POST', 'student/assistant/approve', 'student', ({ user, body }) => {
+    const r = approveKey(user, str(body.key, 12));
+    return r.ok ? { body: { approved: body.key } } : { status: 409, body: { error: 'not_approved', reason: r.text } };
+  });
+  route('POST', 'student/assistant/log', 'student', ({ user, body }) => {
+    const messages = appendChat(user.id, { role: 'user', text: str(body.user, 2000) }, { role: 'assistant', text: str(body.assistant, 4000), show: ['upload', 'schedules', 'decide', 'helper', 'approved'].includes(body.show) ? body.show : null });
+    return { body: { messages, state: studentState(user), assistant: 'ai' } };
+  });
 
   /* helper: only this whitelist ever leaves the server */
   function helperView(r) {
@@ -478,39 +897,6 @@ export function createApp(host, { stored, catalogCsv, timetableCsv }) {
     if (c.active) fail(409, 'active_required');
     del('curricula', c.id); log(user, 'curriculum_deleted', c.name_en);
     return { body: { ok: true } };
-  });
-  // Preview first (commit: false), then apply. Bad lines are reported and skipped, never half-applied.
-  route('POST', 'admin/import', 'admin', ({ user, body }) => {
-    const kind = body.kind === 'catalog' ? 'catalog' : 'sections', lines = E.parseCSV(String(body.csv || '')), problems = [];
-    const need = kind === 'catalog' ? ['code', 'name', 'credits'] : ['term', 'code', 'section', 'days', 'start', 'end'];
-    if (!lines.length) fail(422, 'csv_empty');
-    if (lines.length > 5000) fail(422, 'csv_large');
-    const lacking = need.filter((h) => !(h in lines[0]));
-    if (lacking.length) fail(422, 'csv_header', { value: lacking.join(', ') });
-    let created = 0, updated = 0;
-    const attempt = (r, i, fn) => { try { fn(); } catch (e) { if (!(e instanceof ApiError)) throw e; problems.push({ line: i + 2, code: r.code, error: e.code, ...e.extra }); } };
-    if (kind === 'catalog') {
-      const valid = lines.map((r, i) => ({ r, i })).filter(({ r, i }) => { const ok = /^\d{6,12}$/.test(r.code) && r.name; if (!ok) problems.push({ line: i + 2, code: r.code, error: 'course_code', field: 'code' }); return ok; });
-      // Files may reference courses defined further down, so register placeholders before validating links.
-      const fresh = new Set(valid.filter(({ r }) => !get('courses', r.code)).map(({ r }) => r.code));
-      for (const { r } of valid) if (fresh.has(r.code) && !get('courses', r.code)) put('courses', courseFrom({ code: r.code, name: r.name, credits: 0 }, 'import'));
-      for (const { r, i } of valid) attempt(r, i, () => {
-        const f = courseFrom(r, 'import');
-        put('courses', { ...cleanCourse({ ...f, name_en: r.name_en || get('courses', r.code)?.name_en }, r.code), source: 'import', placement_exempt: f.placement_exempt });
-        if (fresh.delete(r.code)) created++; else updated++;
-      });
-      for (const code of fresh) del('courses', code);
-    } else lines.forEach((r, i) => attempt(r, i, () => {
-      const s = cleanSection(r), old = get('sections', s.id);
-      // Columns missing from the file keep their current values.
-      if (old) for (const k of ['room', 'instructor', 'difficulty', 'capacity', 'enrolled']) if (!(k in r)) s[k] = old[k];
-      put('sections', s);
-      if (old) updated++; else created++;
-    }));
-    const result = { created, updated, problems: problems.slice(0, 50), problem_count: problems.length };
-    if (!body.commit) { rollback(); writes = []; undo = []; return { body: { ...result, preview: true } }; }
-    log(user, 'csv_import', kind, { created, updated, skipped: problems.length });
-    return { body: result };
   });
 
   /* ---------- dispatch ---------- */

@@ -29,7 +29,7 @@ function statedFrom(lines) {
       const g = l.match(/(?<![\d.])[0-4]\.\d{1,2}(?!\d)/); if (g) out.gpa = Number(g[0]);
       const h = l.replace(/\d+\.\d+/g, ' ').match(/(?<!\d)\d{1,3}(?!\d)/); if (h) out.hours = Number(h[0]);
     }
-    if (/التخصص|major/i.test(l)) out.major = /علم الحاسو?ب|Computer Science/i.test(l) ? 'CS' : /هندسة البرمجيات|Software/i.test(l) ? 'SE' : /السيبراني|Cyber/i.test(l) ? 'CY' : out.major;
+    if (/التخصص|major/i.test(l)) out.major = /علم الحاسو?ب|Computer Science/i.test(l) ? 'CS' : /هندسة البرمجيات|Software/i.test(l) ? 'SE' : /السيبراني|Cyber/i.test(l) ? 'CY' : /نظم المعلومات|أنظمة المعلومات|Information Systems/i.test(l) ? 'CIS' : /تكنولوجيا معلومات الأعمال|Business Information/i.test(l) ? 'BIT' : /علم البيانات|الذكاء الاصطناعي|Data Science/i.test(l) ? 'DSAI' : out.major;
   }
   return out;
 }
